@@ -1,4 +1,3 @@
-# utils_dxf.py
 """
 Funciones auxiliares para:
  - cargar/guardar config.json
@@ -19,10 +18,6 @@ CONFIG_FILE = "config.json"
 # =====================================================================================
 
 def load_config():
-    """
-    Lee config.json y devuelve dict con al menos {"oda_path": "..."}.
-    Si no existe, devuelve configuración vacía.
-    """
     if not os.path.exists(CONFIG_FILE):
         return {"oda_path": ""}
     try:
@@ -33,9 +28,6 @@ def load_config():
 
 
 def save_config(data: dict):
-    """
-    Guarda configuración en config.json.
-    """
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=4)
 
@@ -45,9 +37,6 @@ def save_config(data: dict):
 # =====================================================================================
 
 def ensure_folder(folder):
-    """
-    Crea carpeta si no existe.
-    """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     return folder
@@ -57,6 +46,43 @@ def ensure_folder(folder):
 # 3) EJECUCIÓN GENERAL DE ODA FILE CONVERTER
 # =====================================================================================
 
+# Mapas aceptados por TU versión de ODA
+VALID_ODA_VERSIONS = {
+    "2013": "ACAD2013",
+    "ACAD2013": "ACAD2013",
+
+    "2018": "ACAD2018",
+    "ACAD2018": "ACAD2018",
+
+    "2010": "ACAD2010",
+    "ACAD2010": "ACAD2010",
+
+    "2007": "ACAD2007",
+    "ACAD2007": "ACAD2007",
+
+    "2004": "ACAD2004",
+    "ACAD2004": "ACAD2004",
+
+    "2000": "ACAD2000",
+    "ACAD2000": "ACAD2000",
+
+    "R14": "ACAD14",
+    "ACAD14": "ACAD14",
+
+    "R13": "ACAD13",
+    "ACAD13": "ACAD13",
+}
+
+def normalize_oda_version(v):
+    if v is None:
+        return "ACAD2013"
+    key = str(v).upper().strip()
+    if key in VALID_ODA_VERSIONS:
+        return VALID_ODA_VERSIONS[key]
+    raise ValueError(
+        f"Versión inválida '{v}'. Debe ser una de: {', '.join(VALID_ODA_VERSIONS.keys())}"
+    )
+
 def run_oda_converter(
         oda_path,
         input_folder,
@@ -64,21 +90,11 @@ def run_oda_converter(
         convert_to="DXF",
         version="2013",
         recursive=False,
-        audit=True
+        audit=True,
     ):
     """
-    Ejecuta ODAFileConverter para convertir TODOS los archivos en input_folder
-    y guardarlos en output_folder.
-
-    - oda_path: ruta al exe portable
-    - input_folder: carpeta de entrada
-    - output_folder: carpeta salida
-    - convert_to: "DXF" o "DWG"
-    - version: "2013", "2018", etc.
-    - recursive: si incluye subcarpetas
-    - audit: correr audit en archivos
-
-    Esta función es usada por multiplanos_dxf.py.
+    Ejecuta ODAFileConverter para convertir archivos entre DWG/DXF.
+    Compatible con versiones reales que tu ODA acepta.
     """
     oda_path = Path(oda_path)
 
@@ -91,10 +107,9 @@ def run_oda_converter(
     if not input_folder.exists():
         raise FileNotFoundError(f"Carpeta de entrada no existe:\n{input_folder}")
 
-    # Convertir DXF→DWG usa ACAD2013/2018
-    acad_version = "ACAD" + str(version)
+    # Normalizar versión a ACADxxxx
+    acad_version = normalize_oda_version(version)
 
-    # Flags para ODA
     recursive_flag = "1" if recursive else "0"
     audit_flag = "1" if audit else "0"
 
@@ -103,9 +118,9 @@ def run_oda_converter(
         str(input_folder),
         str(output_folder),
         acad_version,
-        convert_to.upper(),    # DXF o DWG
+        convert_to.upper(),
         recursive_flag,
-        audit_flag
+        audit_flag,
     ]
 
     try:
@@ -113,61 +128,28 @@ def run_oda_converter(
     except subprocess.CalledProcessError as e:
         raise RuntimeError(
             f"Error ejecutando ODAFileConverter:\n\nComando:\n{cmd}\n\nDetalles:\n{e}"
-        ) from e
+        )
 
 
 # =====================================================================================
-# 4) CONVERSORES DIRECTOS (1 archivo) — opcional
+# 4) CONVERSORES DIRECTOS
 # =====================================================================================
-
-def convert_dwg_to_dxf(oda_path, input_file, output_file, version="2013"):
-    """
-    Conversión DWG → DXF para un solo archivo, mantiene compatibilidad con GUI antigua.
-    """
-    input_file = Path(input_file)
-    output_file = Path(output_file)
-
-    # Usar run_oda_converter con carpetas temporales
-    tmp_in = input_file.parent
-    tmp_out = output_file.parent
-
-    run_oda_converter(
-        oda_path=oda_path,
-        input_folder=tmp_in,
-        output_folder=tmp_out,
-        convert_to="DXF",
-        version=version,
-        recursive=False,
-        audit=True
-    )
-
-    if not output_file.exists():
-        raise RuntimeError(f"No se generó el archivo DXF:\n{output_file}")
-
-    return str(output_file)
-
 
 def convert_dxf_to_dwg(oda_path, input_file, output_file, version="2013"):
-    """
-    Conversión DXF → DWG para un solo archivo.
-    """
     input_file = Path(input_file)
     output_file = Path(output_file)
 
-    tmp_in = input_file.parent
-    tmp_out = output_file.parent
-
     run_oda_converter(
         oda_path=oda_path,
-        input_folder=tmp_in,
-        output_folder=tmp_out,
+        input_folder=input_file.parent,
+        output_folder=output_file.parent,
         convert_to="DWG",
-        version=version,
+        version=version,   # también usar 2013 aquí
         recursive=False,
         audit=True
     )
 
     if not output_file.exists():
-        raise RuntimeError(f"No se generó el archivo DWG:\n{output_file}")
+        raise RuntimeError(f"No se generó el DWG:\n{output_file}")
 
     return str(output_file)

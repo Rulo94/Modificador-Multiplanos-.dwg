@@ -17,20 +17,42 @@ from utils_dxf import run_oda_converter, ensure_folder
 # 1) CONVERTIR DWG A DXF CON ODA
 # ============================================================================
 def dwg_to_dxf_with_oda(dwg_file, oda_exe_path, out_folder=None, dxf_version="2013"):
+    from pathlib import Path
+    import shutil
+    import tempfile
+
     dwg_file = Path(dwg_file)
     oda_exe_path = Path(oda_exe_path)
 
+    # ----------------------------------------------------------
+    # VALIDACIONES ANTES DEL TRY
+    # ----------------------------------------------------------
+    if not dwg_file.is_file():
+        raise FileNotFoundError(f"El archivo DWG no existe o no es válido: {dwg_file}")
+
+    if not oda_exe_path.is_file():
+        raise FileNotFoundError(f"ODAFileConverter.exe no encontrado: {oda_exe_path}")
+
+    # Carpeta de salida por defecto
     if out_folder is None:
         out_folder = dwg_file.parent / "converted_dxf"
     out_folder = Path(out_folder)
     out_folder.mkdir(parents=True, exist_ok=True)
 
+    # Carpetas temporales para ODA
     in_tmp = Path(tempfile.mkdtemp(prefix="oda_in_"))
     out_tmp = Path(tempfile.mkdtemp(prefix="oda_out_"))
 
     try:
-        shutil.copy2(str(dwg_file), in_tmp / dwg_file.name)
+        # ----------------------------------------------------------
+        # Copiar DWG al temp
+        # ----------------------------------------------------------
+        tmp_input_file = in_tmp / dwg_file.name
+        shutil.copy2(str(dwg_file), tmp_input_file)
 
+        # ----------------------------------------------------------
+        # Ejecutar ODAFileConverter
+        # ----------------------------------------------------------
         run_oda_converter(
             oda_path=str(oda_exe_path),
             input_folder=str(in_tmp),
@@ -41,25 +63,37 @@ def dwg_to_dxf_with_oda(dwg_file, oda_exe_path, out_folder=None, dxf_version="20
             audit=True
         )
 
-        # encontrar DXF
+        # ----------------------------------------------------------
+        # Buscar DXF generado
+        # ----------------------------------------------------------
         stem = dwg_file.stem
         out_file = next(out_tmp.glob(f"{stem}*.dxf"), None)
+
         if out_file is None:
             out_file = next(out_tmp.glob("*.dxf"), None)
-        if out_file is None:
-            raise RuntimeError("ODA no generó DXF")
 
+        if out_file is None:
+            raise RuntimeError(
+                f"ODA no generó ningún DXF para el archivo: {dwg_file.name}"
+            )
+
+        # ----------------------------------------------------------
+        # Mover DXF a carpeta destino
+        # ----------------------------------------------------------
         destino = out_folder / out_file.name
         if destino.exists():
             destino.unlink()
+
         shutil.move(str(out_file), destino)
 
         return str(destino)
 
     finally:
+        # ----------------------------------------------------------
+        # Limpieza de temporales SIEMPRE
+        # ----------------------------------------------------------
         shutil.rmtree(in_tmp, ignore_errors=True)
         shutil.rmtree(out_tmp, ignore_errors=True)
-
 
 
 # ============================================================================
@@ -156,10 +190,17 @@ def generar_planos_desde_excel(
         generar_dwg=True,
         dxf_version="2013"):
 
+    from pathlib import Path
+    import pandas as pd
+    import shutil
+    import ezdxf
+
     salida_folder = Path(salida_folder)
     salida_folder.mkdir(parents=True, exist_ok=True)
 
-    # Cargar plantilla DXF
+    # -------------------------------------------------------------------------
+    # CARGAR PLANTILLA DXF
+    # -------------------------------------------------------------------------
     doc_tpl = ezdxf.readfile(origen_dxf_template)
     msp_tpl = doc_tpl.modelspace()
 
@@ -170,11 +211,11 @@ def generar_planos_desde_excel(
     df.columns = [str(c).replace("\n", "").strip() for c in df.columns]
 
     if not {"Bloque", "Atributo"}.issubset(df.columns):
-        raise ValueError("El Excel debe tener columnas 'Bloque' y 'Atributo' en las dos primeras posiciones.")
+        raise ValueError("El Excel debe tener columnas 'Bloque' y 'Atributo'.")
 
     plano_cols = [c for c in df.columns if c.upper().startswith("PLANO_")]
     if not plano_cols:
-        raise ValueError("No se encontraron columnas del tipo PLANO_000, PLANO_001, etc.")
+        raise ValueError("No se encontraron columnas tipo PLANO_000.")
 
     df = df.applymap(lambda x: str(x).replace("\n", "").strip() if isinstance(x, str) else x)
 
@@ -190,10 +231,13 @@ def generar_planos_desde_excel(
 
         print(f"> Generando {nombre_archivo}")
 
+        # Nuevo archivo DXF
         doc = ezdxf.new("R2013")
         msp = doc.modelspace()
 
+        # ----------------------------------------------------------
         # Copiar bloques
+        # ----------------------------------------------------------
         for blk in doc_tpl.blocks:
             if blk.name not in doc.blocks:
                 new_blk = doc.blocks.new(blk.name)
@@ -203,14 +247,18 @@ def generar_planos_desde_excel(
                     except:
                         pass
 
+        # ----------------------------------------------------------
         # Copiar entidades base
+        # ----------------------------------------------------------
         for ent in msp_tpl:
             try:
                 msp.add_entity(ent.copy())
             except:
                 pass
 
-        # Rellenar atributos por bloque
+        # ----------------------------------------------------------
+        # Rellenar atributos
+        # ----------------------------------------------------------
         for ent in msp.query("INSERT"):
             blk_name = ent.dxf.name
             df_blk = df[df["Bloque"] == blk_name]
@@ -230,46 +278,25 @@ def generar_planos_desde_excel(
         dxf_generados.append(str(salida_dxf))
 
     # -------------------------------------------------------------------------
-    # CONVERTIR A DWG - Pedir al usuario carpeta destino
+    # CONVERTIR DXF → DWG 
     # -------------------------------------------------------------------------
-    dwg_generados = []
-
     if generar_dwg:
-        # Preguntar al usuario dónde guardar los DWG finales
-        root = tk.Tk()
-        root.withdraw()  # Oculta la ventana principal
-        dwg_folder_path = filedialog.askdirectory(
-            title="Seleccione carpeta para guardar los DWG finales"
-        )
-        root.destroy()
 
-        if not dwg_folder_path:
-            print("[DEBUG] Usuario canceló la selección de carpeta DWG")
-            dwg_generados = []
-        else:
-            dwg_folder = Path(dwg_folder_path)
-            dwg_folder.mkdir(parents=True, exist_ok=True)  # crear si no existe
+        print("\n> Convirtiendo DXF → DWG usando ODA...\n")
 
-            # Convertir DXF a DWG con ODA
-            run_oda_converter(
-                oda_path=oda_exe_path,
-                input_folder=str(salida_folder),  # DXF generados
-                output_folder=str(dwg_folder),    # DWG finales
-                convert_to="DWG",
-                version=dxf_version,
-                recursive=False,
-                audit=True
-            )
+        carpeta_dwg = salida_folder / "dwg"
+        carpeta_dwg.mkdir(exist_ok=True)
 
-            # Guardar DWG generados en la lista
-            dwg_list = list(dwg_folder.glob("*.dwg"))
-            if not dwg_list:
-                print("[DEBUG] ODA no generó ningún DWG en la carpeta seleccionada")
-            else:
-                dwg_generados = [str(f) for f in dwg_list]
-                print(f"[DEBUG] DWG generados: {[f.name for f in dwg_list]}")
+        for dxf in salida_folder.glob("*.dxf"):
+            try:
+                dwg_path = dwg_to_dxf_with_oda(
+                    dwg_file=dxf,                  # sí, ODA acepta DXF -> DWG igual
+                    oda_exe_path=oda_exe_path,
+                    out_folder=carpeta_dwg,
+                    dxf_version=dxf_version
+                )
+                print("  ✔", dwg_path)
+            except Exception as e:
+                print("  ✖ Error al convertir:", dxf, "-", e)
 
-    # -------------------------------------------------------------------------
-    # Retornar DXF y DWG generados
-    # -------------------------------------------------------------------------
-    return dxf_generados, dwg_generados
+    return dxf_generados
